@@ -7,10 +7,10 @@ name: Dagelijks een nieuw spel
 # Deze repo is publiek (gratis Actions-minuten), dus de logs zijn openbaar. Daarom:
 # - alleen ik-oefen/ en .claude/ worden uitgecheckt (sparse), nooit de andere sites;
 # - de git-bundel (artifact) bevat alleen de nieuwe commit;
-# - Claude draait zonder token voor de monorepo; alleen de push-job krijgt WEEREENSITE_TOKEN.
+# - Claude draait zonder sleutel voor de monorepo; alleen de push-job krijgt de deploy key met schrijfrechten.
 #
 # Geheimen: CLAUDE_CODE_OAUTH_TOKEN (claude setup-token),
-#           WEEREENSITE_TOKEN (fine-grained token, alleen repo weereensite, Contents: read and write).
+#           WEEREENSITE_DEPLOY_KEY (private SSH-sleutel van een deploy key met schrijfrechten op weereensite).
 on:
   schedule:
     # Cron is in UTC: 22:00 UTC = middernacht in de zomer, 23:00 UTC = middernacht in de winter.
@@ -58,7 +58,7 @@ jobs:
         if: steps.tijd.outputs.door == 'ja'
         with:
           repository: ${{ env.MONOREPO }}
-          token: ${{ secrets.WEEREENSITE_TOKEN }}
+          ssh-key: ${{ secrets.WEEREENSITE_DEPLOY_KEY }}
           ref: ${{ env.BRANCH }}
           fetch-depth: 2
           sparse-checkout: |
@@ -180,7 +180,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ${{ env.MONOREPO }}
-          token: ${{ secrets.WEEREENSITE_TOKEN }}
+          ssh-key: ${{ secrets.WEEREENSITE_DEPLOY_KEY }}
           ref: ${{ env.BRANCH }}
           fetch-depth: 0
           sparse-checkout: ik-oefen
@@ -201,5 +201,5 @@ jobs:
           # Alleen het nieuwe spel, de startpagina, sitemap, CLAUDE.md en de wenslijst mogen veranderen.
           verkeerd=$(git diff --name-only "$voor" HEAD | grep -vE "^ik-oefen/($SLUG/|index\.html$|sitemap\.xml$|CLAUDE\.md$|WENSLIJST\.md$)" || true)
           if [ -n "$verkeerd" ]; then echo "Weigert, wijzigingen buiten het spel:"; echo "$verkeerd"; exit 1; fi
-          # Een push met een persoonlijk token start in weereensite vanzelf de workflow ik-oefen (publiceren).
+          # Een push met een deploy key start in weereensite vanzelf de workflow ik-oefen (publiceren).
           git push origin "HEAD:$BRANCH"

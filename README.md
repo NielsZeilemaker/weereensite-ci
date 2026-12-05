@@ -13,7 +13,7 @@ Nu: de bots van [ik-oefen.nl](https://ik-oefen.nl/).
 Naar de echte site gaat een spel alleen met de hand.
 
 De logs zijn openbaar. Daarom checken de workflows alleen de map van de site uit (sparse), draait Claude zonder
-token voor de monorepo, bevat het artifact alleen de nieuwe commit, en controleert een aparte job wat er gepusht wordt.
+sleutel voor de monorepo, bevat het artifact alleen de nieuwe commit, en controleert een aparte job wat er gepusht wordt.
 
-Geheimen: `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) en `WEEREENSITE_TOKEN` (fine-grained token, alleen de
-monorepo, Contents: read and write).
+Geheimen: `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) en `WEEREENSITE_DEPLOY_KEY` (private SSH-sleutel van
+een deploy key met schrijfrechten op alleen de monorepo).
