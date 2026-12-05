@@ -1,0 +1,205 @@
+name: Dagelijks een nieuw spel
+
+# Elke nacht om 00:00 Nederlandse tijd: kies een willekeurig open idee uit ik-oefen/WENSLIJST.md, laat Claude het bouwen
+# en zet het op de branch dev/ik-oefen van de (private) monorepo weereensite. Die push start daar de workflow ik-oefen,
+# die https://dev.ik-oefen.nl/ publiceert. Naar main gaat het alleen met de hand.
+#
+# Deze repo is publiek (gratis Actions-minuten), dus de logs zijn openbaar. Daarom:
+# - alleen ik-oefen/ en .claude/ worden uitgecheckt (sparse), nooit de andere sites;
+# - de git-bundel (artifact) bevat alleen de nieuwe commit;
+# - Claude draait zonder token voor de monorepo; alleen de push-job krijgt WEEREENSITE_TOKEN.
+#
+# Geheimen: CLAUDE_CODE_OAUTH_TOKEN (claude setup-token),
+#           WEEREENSITE_TOKEN (fine-grained token, alleen repo weereensite, Contents: read and write).
+on:
+  schedule:
+    # Cron is in UTC: 22:00 UTC = middernacht in de zomer, 23:00 UTC = middernacht in de winter.
+    # De stap "Middernacht?" laat alleen de juiste van de twee doorgaan.
+    - cron: "0 22 * * *"
+    - cron: "0 23 * * *"
+  workflow_dispatch:
+    inputs:
+      idee:
+        description: "Slug uit WENSLIJST.md (leeg = willekeurig)"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ik-oefen-dev-schrijven
+  cancel-in-progress: false
+
+env:
+  MONOREPO: NielsZeilemaker/weereensite
+  BRANCH: dev/ik-oefen
+
+jobs:
+  bouw:
+    # Claude draait zonder schrijfrechten; het resultaat gaat als git-bundel naar de push-job.
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      slug: ${{ steps.kies.outputs.slug }}
+      bundel: ${{ steps.klaar.outputs.bundel }}
+    steps:
+      - name: Middernacht?
+        id: tijd
+        env:
+          CRON: ${{ github.event.schedule }}
+        run: |
+          # Zomertijd (+0200) hoort bij 22:00 UTC, wintertijd (+0100) bij 23:00 UTC.
+          verschil=$(TZ=Europe/Amsterdam date +%z)
+          if [ "$CRON" = "0 22 * * *" ] && [ "$verschil" != "+0200" ]; then echo "door=nee" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$CRON" = "0 23 * * *" ] && [ "$verschil" != "+0100" ]; then echo "door=nee" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "door=ja" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.tijd.outputs.door == 'ja'
+        with:
+          repository: ${{ env.MONOREPO }}
+          token: ${{ secrets.WEEREENSITE_TOKEN }}
+          ref: ${{ env.BRANCH }}
+          fetch-depth: 2
+          sparse-checkout: |
+            ik-oefen
+            .claude
+          persist-credentials: false
+
+      - name: Idee kiezen
+        id: kies
+        if: steps.tijd.outputs.door == 'ja'
+        env:
+          GEKOZEN: ${{ inputs.idee }}
+        run: |
+          if [ -n "$GEKOZEN" ]; then
+            slug="$GEKOZEN"
+          else
+            slug=$(grep -E '^## \[ \] [a-z0-9-]+ ' ik-oefen/WENSLIJST.md 2>/dev/null | shuf -n 1 | awk '{print $4}')
+          fi
+          if [ -z "$slug" ]; then echo "Geen open idee in WENSLIJST.md." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          printf '%s' "$slug" | grep -qE '^[a-z0-9-]+$' || { echo "Ongeldige slug: $slug"; exit 1; }
+          grep -qE "^## \[ \] $slug " ik-oefen/WENSLIJST.md || { echo "Idee $slug staat niet open in ik-oefen/WENSLIJST.md"; exit 1; }
+          [ ! -e "ik-oefen/$slug" ] || { echo "Map ik-oefen/$slug/ bestaat al"; exit 1; }
+          echo "slug=$slug" >> "$GITHUB_OUTPUT"
+          echo "basis=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Gekozen: \`$slug\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Playwright om te testen
+        if: steps.kies.outputs.slug != ''
+        run: |
+          pip install --quiet playwright
+          python3 -m playwright install --with-deps chromium
+
+      - name: Claude bouwt het spel
+        id: claude
+        if: steps.kies.outputs.slug != ''
+        continue-on-error: true
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          prompt: "/nieuw-spel ${{ steps.kies.outputs.slug }}"
+          # Publieke repo: laat geen volledige tool-uitvoer in de logs zien (de standaard, hier expres vastgezet).
+          show_full_output: false
+          # Claude start in de hoofdmap van de monorepo; de skill werkt in ik-oefen/
+          claude_args: >-
+            --model claude-opus-5-5
+            --max-turns 250
+            --permission-mode acceptEdits
+            --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(python3:*),Bash(timeout:*),Bash(ls:*),Bash(mkdir:*),Bash(cp:*),Bash(git status:*),Bash(git diff:*)"
+            --disallowedTools "WebSearch,WebFetch,Bash(git push:*),Bash(git commit:*),Bash(git add:*),Bash(curl:*),Bash(wget:*)"
+            --json-schema '{"type":"object","properties":{"gelukt":{"type":"boolean"},"naam":{"type":"string"},"bericht":{"type":"string"},"reden":{"type":"string"}},"required":["gelukt","bericht"]}'
+
+      - name: Controleren en vastleggen
+        id: klaar
+        if: steps.kies.outputs.slug != ''
+        env:
+          UITVOER: ${{ steps.claude.outputs.structured_output }}
+          SLUG: ${{ steps.kies.outputs.slug }}
+          BASIS: ${{ steps.kies.outputs.basis }}
+          UITKOMST: ${{ steps.claude.outcome }}
+        run: |
+          # Claude zelf kapot (token, limiet, time-out): niets vastleggen, het idee blijft open.
+          [ "$UITKOMST" = "success" ] || { echo "De Claude-stap faalde ($UITKOMST)."; exit 1; }
+          python3 - <<'EOF'
+          import json, os
+          try:
+              u = json.loads(os.environ.get("UITVOER") or "{}")
+          except ValueError:
+              u = {}
+          gelukt = u.get("gelukt") is True
+          slug = os.environ["SLUG"]
+          with open(os.environ["RUNNER_TEMP"] + "/uitslag", "w") as f:
+              f.write("ja" if gelukt else "nee")
+          with open(os.environ["RUNNER_TEMP"] + "/bericht", "w") as f:
+              f.write((u.get("bericht") or "").strip() if gelukt else "Wenslijst: %s lukte niet" % slug)
+          with open(os.environ["RUNNER_TEMP"] + "/reden", "w") as f:
+              f.write((u.get("reden") or "geen reden gegeven").replace("\n", " ")[:300])
+          EOF
+          if [ "$(cat "$RUNNER_TEMP/uitslag")" != "ja" ]; then
+            # Mislukt: gooi alles weg en zet het idee op [!], zodat het niet steeds opnieuw gekozen wordt.
+            git reset -q --hard && git clean -qfd
+            python3 - "$SLUG" "$(cat "$RUNNER_TEMP/reden")" <<'EOF'
+          import sys
+          slug, reden = sys.argv[1], sys.argv[2]
+          regels = open("ik-oefen/WENSLIJST.md", encoding="utf-8").read().split("\n")
+          for i, r in enumerate(regels):
+              if r.startswith("## [ ] %s " % slug):
+                  regels[i] = "## [!]" + r[len("## [ ]"):]
+                  regels.insert(i + 1, "- Mislukt: " + reden)
+                  break
+          open("ik-oefen/WENSLIJST.md", "w", encoding="utf-8").write("\n".join(regels))
+          EOF
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A ik-oefen
+          if git diff --cached --quiet; then echo "Niets te committen."; exit 0; fi
+          [ -n "$(cat "$RUNNER_TEMP/bericht")" ] || echo "Nieuw spel: $SLUG" > "$RUNNER_TEMP/bericht"
+          printf '\n\nGebouwd door de dagelijkse workflow (weereensite-ci).\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n' >> "$RUNNER_TEMP/bericht"
+          git commit -q -F "$RUNNER_TEMP/bericht"
+          # Alleen de nieuwe commit: de bundel is een publiek artifact.
+          git bundle create "$RUNNER_TEMP/werk.bundle" "$BASIS..HEAD"
+          echo "bundel=ja" >> "$GITHUB_OUTPUT"
+          { echo; head -n 1 "$RUNNER_TEMP/bericht"; echo; echo "Resultaat: $(cat "$RUNNER_TEMP/uitslag")"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.klaar.outputs.bundel == 'ja'
+        with:
+          name: werk
+          path: ${{ runner.temp }}/werk.bundle
+          retention-days: 7
+
+  push:
+    # Geen Claude in deze job: alleen controleren en pushen.
+    needs: bouw
+    if: needs.bouw.outputs.bundel == 'ja'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.MONOREPO }}
+          token: ${{ secrets.WEEREENSITE_TOKEN }}
+          ref: ${{ env.BRANCH }}
+          fetch-depth: 0
+          sparse-checkout: ik-oefen
+      - uses: actions/download-artifact@v4
+        with:
+          name: werk
+          path: ${{ runner.temp }}
+      - name: Controleren en pushen naar dev/ik-oefen
+        env:
+          SLUG: ${{ needs.bouw.outputs.slug }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch -q "$RUNNER_TEMP/werk.bundle" HEAD:werk
+          voor=$(git rev-parse HEAD)
+          # dev/ik-oefen kan intussen veranderd zijn (spelideeën); dan wordt het een merge.
+          git merge -q --no-edit werk
+          # Alleen het nieuwe spel, de startpagina, sitemap, CLAUDE.md en de wenslijst mogen veranderen.
+          verkeerd=$(git diff --name-only "$voor" HEAD | grep -vE "^ik-oefen/($SLUG/|index\.html$|sitemap\.xml$|CLAUDE\.md$|WENSLIJST\.md$)" || true)
+          if [ -n "$verkeerd" ]; then echo "Weigert, wijzigingen buiten het spel:"; echo "$verkeerd"; exit 1; fi
+          # Een push met een persoonlijk token start in weereensite vanzelf de workflow ik-oefen (publiceren).
+          git push origin "HEAD:$BRANCH"

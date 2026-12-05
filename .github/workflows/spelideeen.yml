@@ -1,0 +1,68 @@
+name: Spelideeën zoeken
+
+# Elke maandag: zoek op internet inspiratie voor nieuwe spellen (groep 3–8) en werk ik-oefen/WENSLIJST.md bij op de
+# branch dev/ik-oefen van de (private) monorepo weereensite. Publieke repo, dus: alleen ik-oefen/ en .claude/
+# uitchecken, en Claude krijgt geen token voor de monorepo.
+#
+# Geheimen: CLAUDE_CODE_OAUTH_TOKEN, WEEREENSITE_TOKEN (zie dagelijks-spel.yml).
+on:
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ik-oefen-dev-schrijven
+  cancel-in-progress: false
+
+env:
+  MONOREPO: NielsZeilemaker/weereensite
+  BRANCH: dev/ik-oefen
+
+jobs:
+  zoek:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.MONOREPO }}
+          token: ${{ secrets.WEEREENSITE_TOKEN }}
+          ref: ${{ env.BRANCH }}
+          sparse-checkout: |
+            ik-oefen
+            .claude
+          persist-credentials: false
+
+      - name: Claude zoekt ideeën
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          prompt: "/spelideeen"
+          show_full_output: false
+          # Geen Bash: deze run leest het web, dus hij mag alleen bestanden lezen en schrijven.
+          claude_args: >-
+            --model claude-sonnet-5-5
+            --max-turns 80
+            --permission-mode acceptEdits
+            --allowedTools "WebSearch,WebFetch,Read,Edit,Write,Glob,Grep,Skill"
+            --disallowedTools "Bash"
+
+      - name: Alleen ik-oefen/WENSLIJST.md mag veranderd zijn
+        run: |
+          anders=$(git status --porcelain | grep -v ' ik-oefen/WENSLIJST.md$' || true)
+          if [ -n "$anders" ]; then echo "Onverwachte wijzigingen:"; echo "$anders"; exit 1; fi
+
+      - name: Commit en push naar dev/ik-oefen
+        env:
+          TOKEN: ${{ secrets.WEEREENSITE_TOKEN }}
+        run: |
+          git diff --quiet -- ik-oefen/WENSLIJST.md && git ls-files --error-unmatch ik-oefen/WENSLIJST.md >/dev/null 2>&1 && { echo "Niets nieuws."; exit 0; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ik-oefen/WENSLIJST.md
+          git commit -m "Wenslijst: nieuwe spelideeën" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
+          git push "https://x-access-token:${TOKEN}@github.com/${MONOREPO}" "HEAD:$BRANCH"
